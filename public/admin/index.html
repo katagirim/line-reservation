@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>予約管理</title>
+<style>
+  :root { --accent: #0f766e; --ink: #1f2328; --sub: #6b7280; --line: #e2e5e9; --bg: #f5f6f7; --danger: #c62828; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; color: var(--ink); background: var(--bg); font-size: 14px; }
+  header { background: #fff; border-bottom: 1px solid var(--line); padding: 0 20px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 14px 0; }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; }
+  nav button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 15px 10px 12px; font-size: 14px; color: var(--sub); cursor: pointer; font-family: inherit; }
+  nav button.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+  main { max-width: 1000px; margin: 0 auto; padding: 20px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+  h2 { font-size: 15px; margin: 0 0 14px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-size: 12px; color: var(--sub); font-weight: 600; }
+  td.wrap { white-space: normal; min-width: 140px; }
+  tr.cancelled td { color: #9ca3af; text-decoration: line-through; }
+  tr.cancelled td:last-child { text-decoration: none; }
+  input, select { border: 1px solid #cfd4da; border-radius: 6px; padding: 7px 9px; font-size: 14px; font-family: inherit; background: #fff; max-width: 100%; }
+  input[type=number] { width: 90px; }
+  button.btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 14px; cursor: pointer; font-family: inherit; }
+  button.sub { background: #fff; color: var(--ink); border: 1px solid #cfd4da; }
+  button.danger { background: #fff; color: var(--danger); border: 1px solid #e5b4b4; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  .row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--sub); }
+  .msg { padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; }
+  .msg.err { background: #fdecea; color: var(--danger); } .msg.ok { background: #e6f4f1; color: var(--accent); }
+  .muted { color: var(--sub); }
+  .tag { font-size: 11px; background: #e6f4f1; color: var(--accent); border-radius: 4px; padding: 2px 6px; }
+  #login { max-width: 340px; margin: 80px auto; }
+  #login input { width: 100%; margin: 10px 0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const root = document.getElementById('root');
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+const JST = 9 * 3600 * 1000;
+const TABS = { reservations: '予約一覧', staff: 'スタッフ', menus: 'メニュー', hours: '営業時間', closures: '休業・不在', settings: '設定' };
+let tab = 'reservations', flash = null, staff = [], menus = [];
+let resDate = new Date(Date.now() + JST).toISOString().slice(0, 10);
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === 'value') el.value = v ?? '';
+    else if (k === 'checked') el.checked = !!v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c);
+  return el;
+}
+const hhmm = (epoch) => new Date(epoch * 1000 + JST).toISOString().slice(11, 16);
+const fmt = (epoch) => { const d = new Date(epoch * 1000 + JST); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}(${WD[d.getUTCDay()]}) ${hhmm(epoch)}`; };
+const localToEpoch = (v) => Date.parse(v + ':00Z') / 1000 - 9 * 3600; // datetime-local をJSTとして解釈
+const minToTime = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const timeToMin = (t) => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
+const field = (label, el) => h('label', null, label, el);
+const options = (list, empty) => [empty && h('option', { value: '' }, empty), ...list.map((x) => h('option', { value: x.id }, x.name))];
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/admin/api' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/login') { showLogin(); throw new Error('ログインが必要です'); }
+  if (!res.ok) throw new Error(data.error || 'エラーが発生しました');
+  return data;
+}
+// 操作を実行し、結果メッセージを出して現在のタブを再描画する
+async function act(fn, okMsg) {
+  try { await fn(); flash = okMsg ? { ok: okMsg } : null; } catch (e) { flash = { err: e.message }; }
+  show();
+}
+
+function showLogin(err) {
+  const pw = h('input', { type: 'password', placeholder: 'パスワード', autocomplete: 'current-password' });
+  const submit = async (e) => { e.preventDefault(); try { await api('/login', 'POST', { password: pw.value }); show(); } catch (er) { showLogin(er.message); } };
+  root.replaceChildren(h('form', { id: 'login', on: { submit } }, h('section', null, h('h2', null, '予約管理 ログイン'), err && h('div', { class: 'msg err' }, err), pw, h('button', { class: 'btn' }, 'ログイン'))));
+  pw.focus();
+}
+
+async function show() {
+  let content;
+  try {
+    if (tab !== 'hours' && tab !== 'settings') {
+      [{ staff }, { menus }] = await Promise.all([api('/staff'), api('/menus')]);
+    }
+    content = await views[tab]();
+  } catch (e) { if (e.message === 'ログインが必要です') return; content = [h('div', { class: 'msg err' }, e.message)]; }
+  const nav = h('nav', null, Object.entries(TABS).map(([k, label]) => h('button', { class: k === tab ? 'on' : '', on: { click: () => { tab = k; flash = null; show(); } } }, label)));
+  const logout = h('button', { class: 'btn sub', on: { click: async () => { await api('/logout', 'POST'); showLogin(); } } }, 'ログアウト');
+  const msg = flash && h('div', { class: 'msg ' + (flash.err ? 'err' : 'ok') }, flash.err || flash.ok);
+  root.replaceChildren(h('header', null, h('h1', null, '予約管理'), nav, logout), h('main', null, msg, content));
+}
+
+const views = {
+  async reservations() {
+    const { reservations } = await api('/reservations?date=' + resDate);
+    const shift = (n) => { resDate = new Date(Date.parse(resDate + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10); flash = null; show(); };
+    const dateIn = h('input', { type: 'date', value: resDate, on: { change: (e) => { if (e.target.value) { resDate = e.target.value; flash = null; show(); } } } });
+    const rows = reservations.map((r) => h('tr', { class: r.status === 'cancelled' ? 'cancelled' : '' },
+      h('td', null, `${hhmm(r.start_at)}–${hhmm(r.end_at)}`), h('td', null, r.staff_name), h('td', null, r.menu_name),
+      h('td', null, r.customer_name, ' ', r.via_line ? h('span', { class: 'tag' }, 'LINE') : ''), h('td', { class: 'wrap' }, r.note || ''),
+      h('td', null, r.status === 'cancelled' ? h('span', { class: 'muted' }, 'キャンセル済') : h('button', { class: 'btn danger', on: { click: () => {
+        if (confirm(`${r.customer_name}様 ${hhmm(r.start_at)} の予約をキャンセルしますか?` + (r.via_line ? '\nお客様にLINEで通知されます。' : ''))) act(() => api(`/reservations/${r.id}/cancel`, 'POST'), 'キャンセルしました');
+      } } }, 'キャンセル'))));
+    const w = WD[new Date(resDate + 'T00:00:00Z').getUTCDay()];
+    const list = h('section', null, h('div', { class: 'row', style: 'margin-bottom:14px' },
+        h('button', { class: 'btn sub', on: { click: () => shift(-1) } }, '← 前日'), dateIn, h('button', { class: 'btn sub', on: { click: () => shift(1) } }, '翌日 →'),
+        h('span', { class: 'muted' }, `(${w}) 有効な予約 ${reservations.filter((r) => r.status === 'confirmed').length} 件`)),
+      reservations.length ? h('div', { class: 'scroll' }, h('table', null, h('tr', null, ['時間', '担当', 'メニュー', 'お客様', '備考', ''].map((t) => h('th', null, t))), rows)) : h('p', { class: 'muted' }, 'この日の予約はありません。'));
+
+    // 電話・店頭予約の登録
+    const act_ = (list) => list.filter((x) => x.is_active);
+    const name = h('input', { placeholder: '山田 太郎' });
+    const menuSel = h('select', null, options(act_(menus)));
+    const staffSel = h('select', null, options(act_(staff), '指名なし'));
+    const slotSel = h('select', null, h('option', { value: '' }, '—'));
+    const note = h('input', { placeholder: '任意' });
+    const loadSlots = async () => {
+      slotSel.replaceChildren(h('option', { value: '' }, '確認中…'));
+      if (!menuSel.value) return slotSel.replaceChildren(h('option', { value: '' }, 'メニュー未登録'));
+      try {
+        const { slots } = await api(`/availability?date=${resDate}&menu_id=${menuSel.value}&staff_id=${staffSel.value}`);
+        slotSel.replaceChildren(...(slots.length ? slots.map((s) => h('option', { value: s.start_at }, s.time)) : [h('option', { value: '' }, '空きなし')]));
+      } catch (e) { slotSel.replaceChildren(h('option', { value: '' }, 'エラー')); }
+    };
+    menuSel.onchange = staffSel.onchange = loadSlots; loadSlots();
+    const add = h('section', null, h('h2', null, `予約を登録(${resDate} / 電話・店頭受付分)`), h('div', { class: 'row' },
+      field('お客様名', name), field('メニュー', menuSel), field('担当', staffSel), field('開始時刻', slotSel), field('備考', note),
+      h('button', { class: 'btn', on: { click: () => act(() => api('/reservations', 'POST', { customer_name: name.value, menu_id: menuSel.value, staff_id: staffSel.value, start_at: slotSel.value, note: note.value }), '予約を登録しました') } }, '登録')));
+    return [list, add];
+  },
+
+  async staff() {
+    const rows = staff.map((s) => {
+      const name = h('input', { value: s.name }), cal = h('input', { value: s.google_calendar_id, size: 34, placeholder: 'xxxx@group.calendar.google.com' });
+      const order = h('input', { type: 'number', value: s.sort_order }), active = h('input', { type: 'checkbox', checked: s.is_active });
+      return h('tr', null, h('td', null, name), h('td', null, cal), h('td', null, order), h('td', null, active),
+        h('td', null, h('button', { class: 'btn sub', on: { click: () => act(() => api('/staff/' + s.id, 'PUT', { name: name.value, google_calendar_id: cal.value, sort_order: order.value, is_active: active.checked }), '保存しました') } }, '保存')));
+    });
+    const name = h('input'), cal = h('input', { size: 34, placeholder: '任意' });
+    return [h('section', null, h('h2', null, 'スタッフ'), h('div', { class: 'scroll' }, h('table', null, h('tr', null, ['名前', 'GoogleカレンダーID', '表示順', '受付中', ''].map((t) => h('th', null, t))), rows)),
+        h('p', { class: 'muted' }, '「受付中」を外すと、そのスタッフは予約画面に表示されなくなります(既存の予約は残ります)。')),
+      h('section', null, h('h2', null, 'スタッフを追加'), h('div', { class: 'row' }, field('名前', name), field('GoogleカレンダーID', cal),
+        h('button', { class: 'btn', on: { click: () => act(() => api('/staff', 'POST', { name: name.value, google_calendar_id: cal.value, sort_order: staff.length + 1 }), '追加しました') } }, '追加')))];
+  },
+
+  async menus() {
+    const rows = menus.map((m) => {
+      const name = h('input', { value: m.name }), dur = h('input', { type: 'number', value: m.duration_minutes, min: 5, step: 5 }), price = h('input', { type: 'number', value: m.price, min: 0 });
+      const order = h('input', { type: 'number', value: m.sort_order }), active = h('input', { type: 'checkbox', checked: m.is_active });
+      return h('tr', null, h('td', null, name), h('td', null, dur), h('td', null, price), h('td', null, order), h('td', null, active),
+        h('td', null, h('button', { class: 'btn sub', on: { click: () => act(() => api('/menus/' + m.id, 'PUT', { name: name.value, duration_minutes: dur.value, price: price.value, sort_order: order.value, is_active: active.checked }), '保存しました') } }, '保存')));
+    });
+    const name = h('input'), dur = h('input', { type: 'number', value: 60, min: 5, step: 5 }), price = h('input', { type: 'number', min: 0 });
+    return [h('section', null, h('h2', null, 'メニュー'), h('div', { class: 'scroll' }, h('table', null, h('tr', null, ['メニュー名', '所要時間(分)', '料金(円)', '表示順', '受付中', ''].map((t) => h('th', null, t))), rows))),
+      h('section', null, h('h2', null, 'メニューを追加'), h('div', { class: 'row' }, field('メニュー名', name), field('所要時間(分)', dur), field('料金(円・任意)', price),
+        h('button', { class: 'btn', on: { click: () => act(() => api('/menus', 'POST', { name: name.value, duration_minutes: dur.value, price: price.value, sort_order: menus.length + 1 }), '追加しました') } }, '追加')))];
+  },
+
+  async hours() {
+    const { hours } = await api('/business-hours');
+    const inputs = hours.map((x) => ({ weekday: x.weekday, open: h('input', { type: 'time', value: minToTime(x.open_minute), step: 300 }), close: h('input', { type: 'time', value: minToTime(x.close_minute), step: 300 }), closed: h('input', { type: 'checkbox', checked: x.is_closed }) }));
+    const save = () => act(() => api('/business-hours', 'PUT', { hours: inputs.map((i) => ({ weekday: i.weekday, open_minute: timeToMin(i.open.value), close_minute: timeToMin(i.close.value), is_closed: i.closed.checked })) }), '保存しました');
+    return [h('section', null, h('h2', null, '営業時間'), h('table', null, h('tr', null, ['曜日', '開店', '閉店', '定休日'].map((t) => h('th', null, t))),
+      inputs.map((i) => h('tr', null, h('td', null, WD[i.weekday] + '曜'), h('td', null, i.open), h('td', null, i.close), h('td', null, i.closed)))),
+      h('p', { class: 'muted' }, '施術が閉店時刻までに終わる枠だけが予約画面に表示されます。'), h('button', { class: 'btn', on: { click: save } }, '保存'))];
+  },
+
+  async closures() {
+    const { closures } = await api('/closures');
+    const rows = closures.map((c) => h('tr', null, h('td', null, c.staff_id ? c.staff_name : '店舗全体'), h('td', null, `${fmt(c.start_at)} 〜 ${fmt(c.end_at)}`), h('td', { class: 'wrap' }, c.note || ''),
+      h('td', null, h('button', { class: 'btn danger', on: { click: () => act(() => api('/closures/' + c.id, 'DELETE'), '削除しました') } }, '削除'))));
+    const who = h('select', null, options(staff.filter((s) => s.is_active), '店舗全体')), from = h('input', { type: 'datetime-local' }), to = h('input', { type: 'datetime-local' }), note = h('input', { placeholder: '任意' });
+    return [h('section', null, h('h2', null, '臨時休業・スタッフ不在(今後の分)'), closures.length ? h('div', { class: 'scroll' }, h('table', null, h('tr', null, ['対象', '期間', 'メモ', ''].map((t) => h('th', null, t))), rows)) : h('p', { class: 'muted' }, '登録はありません。')),
+      h('section', null, h('h2', null, '追加'), h('div', { class: 'row' }, field('対象', who), field('開始', from), field('終了', to), field('メモ', note),
+        h('button', { class: 'btn', on: { click: () => act(() => api('/closures', 'POST', { staff_id: who.value, start_at: from.value ? localToEpoch(from.value) : '', end_at: to.value ? localToEpoch(to.value) : '', note: note.value }), '追加しました') } }, '追加')),
+        h('p', { class: 'muted' }, 'この期間は新しい予約を受け付けません。すでに入っている予約は自動ではキャンセルされないため、予約一覧から個別に対応してください。'))];
+  },
+
+  async settings() {
+    const { settings } = await api('/settings');
+    const defs = { slot_minutes: '予約枠の刻み(分)', lead_minutes: '受付締切(開始の何分前まで)', max_days_ahead: '何日先まで予約可能か', cancel_deadline_hours: 'お客様のキャンセル期限(開始の何時間前まで)', reminder_hour: 'リマインド送信時刻(前日の何時)', max_active_per_user: '1人が同時に持てる予約数' };
+    const inputs = Object.fromEntries(Object.keys(defs).map((k) => [k, h('input', { type: 'number', min: 0, value: settings[k] })]));
+    const save = () => act(() => api('/settings', 'PUT', Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]))), '保存しました');
+    return [h('section', null, h('h2', null, '予約ルール'), h('table', null, Object.entries(defs).map(([k, label]) => h('tr', null, h('td', null, label), h('td', null, inputs[k])))), h('p', null), h('button', { class: 'btn', on: { click: save } }, '保存'))];
+  },
+};
+
+api('/me').then(show).catch(() => {});
+</script>
+</body>
+</html>

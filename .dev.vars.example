@@ -1,0 +1,11 @@
+# ローカル開発用。.dev.vars にコピーして使う(コミットしない)
+LINE_CHANNEL_SECRET=xxxxxxxx
+LINE_CHANNEL_ACCESS_TOKEN=xxxxxxxx
+LINE_LOGIN_CHANNEL_ID=1234567890
+LIFF_ID=1234567890-abcdefgh
+ADMIN_PASSWORD=change-me
+SESSION_SECRET=change-me-to-long-random-string
+# Googleカレンダー連携を使う場合のみ(サービスアカウントJSONを1行で)
+# GOOGLE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
+# 1 にするとLINEログインなしで動作確認できる。本番では絶対に設定しない
+DEV_AUTH_BYPASS=1

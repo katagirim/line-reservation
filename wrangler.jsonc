@@ -1,0 +1,21 @@
+{
+  "name": "line-reservation",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-10-01",
+  "assets": { "directory": "./public" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "line-reservation",
+      // `wrangler d1 create line-reservation` の出力値に置き換える
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // 毎時0分にリマインド送信ジョブを実行
+  "triggers": { "crons": ["0 * * * *"] },
+  "vars": {
+    "SHOP_NAME": "サンプルサロン"
+  },
+  "observability": { "enabled": true }
+}
